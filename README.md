@@ -1,0 +1,1 @@
+![Model architecture](diagrams/model-architecture.png)

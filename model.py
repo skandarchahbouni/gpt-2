@@ -1,0 +1,97 @@
+import torch
+import torch.nn as nn
+
+from tokenizer import CharTokenizer
+
+GPT_CONFIG = {
+    "vocab_size": CharTokenizer().vocab_size,  # 57
+    "context_length": 32,  # max sequence length
+    "emb_dim": 64,  # embedding dimension
+    "n_heads": 4,  # attention heads
+    "n_layers": 2,  # number of transformer blocks
+    "ff_mult": 4,  # feed-forward hidden size = ff_mult * emb_dim
+    "drop_rate": 0.1,  # dropout probability
+}
+
+
+class LayerNorm(nn.Module):
+    def __init__(self, emb_dim):
+        super().__init__()
+        # TODO: scale / shift parameters
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        # TODO: normalize over the last dimension
+        return x  # (batch, seq_len, emb_dim)
+
+
+class MultiHeadAttention(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        # TODO: q, k, v projections, causal mask, output projection
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        # TODO: split heads -> (batch, n_heads, seq_len, head_dim)
+        # TODO: scores -> (batch, n_heads, seq_len, seq_len), causal mask, softmax
+        # TODO: merge heads -> (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)
+
+
+class FeedForward(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        # TODO: Linear(emb_dim, ff_mult*emb_dim) -> GELU -> Linear(ff_mult*emb_dim, emb_dim)
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        # TODO: expand to (batch, seq_len, ff_mult*emb_dim), then project back
+        return x  # (batch, seq_len, emb_dim)
+
+
+class TransformerDecoderBlock(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.norm1 = LayerNorm(cfg["emb_dim"])
+        self.att = MultiHeadAttention(cfg)
+        self.norm2 = LayerNorm(cfg["emb_dim"])
+        self.ff = FeedForward(cfg)
+        self.drop = nn.Dropout(cfg["drop_rate"])
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        # TODO: residual connections around attention and feed-forward
+        x = self.norm1(x)  # (batch, seq_len, emb_dim)
+        x = self.att(x)  # (batch, seq_len, emb_dim)
+        x = self.norm2(x)  # (batch, seq_len, emb_dim)
+        x = self.ff(x)  # (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)
+
+
+class GPTModel(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
+        self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
+        self.drop = nn.Dropout(cfg["drop_rate"])
+        self.blocks = nn.Sequential(*[TransformerDecoderBlock(cfg) for _ in range(cfg["n_layers"])])
+        self.final_norm = LayerNorm(cfg["emb_dim"])
+        self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
+
+    def forward(self, ids):
+        # ids: (batch, seq_len)
+        batch, seq_len = ids.shape
+        tok = self.tok_emb(ids)  # (batch, seq_len, emb_dim)
+        pos = self.pos_emb(torch.arange(seq_len))  # (seq_len, emb_dim)
+        x = self.drop(tok + pos)  # (batch, seq_len, emb_dim)
+        x = self.blocks(x)  # (batch, seq_len, emb_dim)
+        x = self.final_norm(x)  # (batch, seq_len, emb_dim)
+        logits = self.out_head(x)  # (batch, seq_len, vocab_size)
+        return logits
+
+
+if __name__ == "__main__":
+    model = GPTModel(GPT_CONFIG)
+    ids = torch.randint(0, GPT_CONFIG["vocab_size"], (2, 8))  # (batch=2, seq_len=8)
+    logits = model(ids)
+    print(ids.shape, "->", logits.shape)  # (2, 8) -> (2, 8, 57)

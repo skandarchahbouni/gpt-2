@@ -28,7 +28,6 @@ Thumbs.db
 *.ckpt
 *.safetensors
 *.bin
-data/
 checkpoints/
 runs/
 wandb/

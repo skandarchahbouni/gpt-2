@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import torch
 import torch.nn.functional as F
 
@@ -23,7 +25,8 @@ TRAIN_CFG = {
     "lr": 3e-4,
     "weight_decay": 0.01,
     "log_every": 100,  # steps
-    "save_path": "gpt_checkpoint.pt",
+    "save_every": 2,  # epochs
+    "checkpoint_dir": "checkpoints",  # already in .gitignore
 }
 
 
@@ -71,13 +74,28 @@ def main():
     model = GPTModel(cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=TRAIN_CFG["lr"], weight_decay=TRAIN_CFG["weight_decay"])
 
+    ckpt_dir = Path(TRAIN_CFG["checkpoint_dir"])
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
     for epoch in range(1, TRAIN_CFG["epochs"] + 1):
         train_loss = run_epoch(model, train_loader, device, optimizer, TRAIN_CFG["log_every"])
         val_loss = run_epoch(model, val_loader, device)
         print(f"epoch {epoch}/{TRAIN_CFG['epochs']} | train loss {train_loss:.4f} | val loss {val_loss:.4f}")
 
-    torch.save({"model": model.state_dict(), "cfg": cfg, "special_tokens": TRAIN_CFG["special_tokens"]}, TRAIN_CFG["save_path"])
-    print("saved to", TRAIN_CFG["save_path"])
+        # Save every `save_every` epochs, and always after the last one
+        if epoch % TRAIN_CFG["save_every"] == 0 or epoch == TRAIN_CFG["epochs"]:
+            checkpoint = {
+                "epoch": epoch,
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "train_loss": train_loss,
+                "val_loss": val_loss,
+                "cfg": cfg,
+                "special_tokens": TRAIN_CFG["special_tokens"],
+            }
+            path = ckpt_dir / f"epoch_{epoch:03d}.pt"
+            torch.save(checkpoint, path)
+            print("  saved to", path)
 
 
 if __name__ == "__main__":

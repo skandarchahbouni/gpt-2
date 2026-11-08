@@ -78,7 +78,7 @@ class GPTModel(nn.Module):
         # ids: (batch, seq_len)
         batch, seq_len = ids.shape
         tok = self.tok_emb(ids)  # (batch, seq_len, emb_dim)
-        pos = self.pos_emb(torch.arange(seq_len))  # (seq_len, emb_dim)
+        pos = self.pos_emb(torch.arange(seq_len).to(ids.device))  # (seq_len, emb_dim)
         x = self.drop(tok + pos)  # (batch, seq_len, emb_dim)
         x = self.blocks(x)  # (batch, seq_len, emb_dim)
         x = self.final_norm(x)  # (batch, seq_len, emb_dim)
@@ -87,7 +87,8 @@ class GPTModel(nn.Module):
 
 
 if __name__ == "__main__":
-    model = GPTModel(GPT_CONFIG)
-    ids = torch.randint(0, GPT_CONFIG["vocab_size"], (2, 8))  # (batch=2, seq_len=8)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = GPTModel(GPT_CONFIG).to(device)
+    ids = torch.randint(0, GPT_CONFIG["vocab_size"], (2, 8)).to(device)  # (batch=2, seq_len=8)
     logits = model(ids)
     print(ids.shape, "->", logits.shape)  # (2, 8) -> (2, 8, 57)

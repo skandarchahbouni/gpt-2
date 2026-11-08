@@ -68,16 +68,63 @@ def min_p_sample(logits, min_p=0.1, temperature=1.0):
     return torch.multinomial(probs, num_samples=1)  # (batch, 1), multinomial renormalizes
 
 
-STRATEGIES = ["greedy", "temperature", "top_k", "top_p", "min_p"]  # add new technique names here
+def beam_search(model, ids, max_new_tokens, num_beams, context_length):
+    """Keep the `num_beams` most likely sequences (by cumulative log-probability) at every step
+    and return the best one. Unlike the strategies above, it needs the model, so it has its own loop.
+    No stop token exists, so all beams have equal length and no length normalization is needed."""
+    B, T = ids.shape
+    K = num_beams
+    V = GPT_CONFIG["vocab_size"]
+
+    # step 0: one hypothesis per batch row -> expand into K beams using the top-K first tokens
+    logits = model(ids[:, -context_length:])[:, -1, :]  # (B, V)
+    log_probs = torch.log_softmax(logits, dim=-1)  # (B, V)
+    scores, first_tokens = torch.topk(log_probs, K, dim=-1)  # both (B, K)
+    beams = ids.unsqueeze(1).expand(B, K, T)  # (B, K, T)
+    beams = torch.cat([beams, first_tokens.unsqueeze(-1)], dim=-1)  # (B, K, T + 1)
+
+    batch_idx = torch.arange(B, device=ids.device).unsqueeze(-1)  # (B, 1)
+    for _ in range(max_new_tokens - 1):
+        flat = beams.reshape(B * K, -1)  # (B * K, seq_len): every beam is one row
+        logits = model(flat[:, -context_length:])[:, -1, :]  # (B * K, V)
+        log_probs = torch.log_softmax(logits, dim=-1).reshape(B, K, V)  # (B, K, V)
+
+        # score of every possible continuation of every beam
+        total = scores.unsqueeze(-1) + log_probs  # (B, K, V)
+        total = total.reshape(B, K * V)  # (B, K * V): all K * V candidates per batch row
+        scores, flat_idx = torch.topk(total, K, dim=-1)  # both (B, K)
+
+        beam_idx = flat_idx // V  # (B, K): which beam each winner extends
+        token_idx = flat_idx % V  # (B, K): which token it appends
+        beams = beams[batch_idx, beam_idx]  # (B, K, seq_len): reorder beams (batch_idx broadcasts)
+        beams = torch.cat([beams, token_idx.unsqueeze(-1)], dim=-1)  # (B, K, seq_len + 1)
+
+    return beams[:, 0]  # topk is sorted descending, so beam 0 is the best: (B, T + max_new_tokens)
+
+
+STRATEGIES = ["greedy", "temperature", "top_k", "top_p", "min_p", "beam"]  # add new technique names here
 
 
 @torch.no_grad()
 def generate(
-    model, ids, max_new_tokens, strategy="greedy", temperature=1.0, top_k=10, top_p=0.9, min_p=0.1, context_length=None
+    model,
+    ids,
+    max_new_tokens,
+    strategy="greedy",
+    temperature=1.0,
+    top_k=10,
+    top_p=0.9,
+    min_p=0.1,
+    num_beams=4,
+    context_length=None,
 ):
     """Autoregressively extend `ids` (batch, seq_len) by `max_new_tokens` tokens."""
     model.eval()
     context_length = context_length or GPT_CONFIG["context_length"]
+    if strategy == "beam":
+        if max_new_tokens == 0:
+            return ids
+        return beam_search(model, ids, max_new_tokens, num_beams, context_length)  # (batch, seq_len + max_new_tokens)
     for _ in range(max_new_tokens):
         # ids: (batch, seq_len), grows by 1 each step
         context = ids[:, -context_length:]  # (batch, min(seq_len, context_length))
@@ -108,6 +155,7 @@ def main():
     parser.add_argument("--top_k", type=int, default=10, help="used by the top_k strategy")
     parser.add_argument("--top_p", type=float, default=0.9, help="used by the top_p strategy")
     parser.add_argument("--min_p", type=float, default=0.1, help="used by the min_p strategy")
+    parser.add_argument("--num_beams", type=int, default=4, help="used by the beam strategy")
     parser.add_argument("--checkpoint", default=None, help="path to a state_dict saved with torch.save")
     args = parser.parse_args()
 
@@ -121,7 +169,17 @@ def main():
 
     ids = torch.tensor(tokenizer.encode(args.prompt), device=device)  # (seq_len,)
     ids = ids.unsqueeze(0)  # add batch dim: (1, seq_len)
-    out = generate(model, ids, args.max_new_tokens, args.strategy, args.temperature, args.top_k, args.top_p, args.min_p)  # (1, prompt_len + max_new_tokens)
+    out = generate(
+        model,
+        ids,
+        args.max_new_tokens,
+        args.strategy,
+        args.temperature,
+        args.top_k,
+        args.top_p,
+        args.min_p,
+        args.num_beams,
+    )  # (1, prompt_len + max_new_tokens)
     out = out.squeeze(0)  # drop batch dim: (prompt_len + max_new_tokens,)
     sys.stdout.reconfigure(encoding="utf-8")  # the UNK char "�" can't be printed by the Windows console codec
     print(tokenizer.decode(out.tolist()))

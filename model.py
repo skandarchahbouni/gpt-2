@@ -45,12 +45,16 @@ class MultiHeadAttention(nn.Module):
 class FeedForward(nn.Module):
     def __init__(self, cfg):
         super().__init__()
-        # TODO: Linear(emb_dim, ff_mult*emb_dim) -> GELU -> Linear(ff_mult*emb_dim, emb_dim)
+        hidden = cfg["ff_mult"] * cfg["emb_dim"]
+        self.layers = nn.Sequential(
+            nn.Linear(cfg["emb_dim"], hidden),  # expand
+            nn.GELU(),
+            nn.Linear(hidden, cfg["emb_dim"]),  # project back
+        )
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        # TODO: expand to (batch, seq_len, ff_mult*emb_dim), then project back
-        return x  # (batch, seq_len, emb_dim)
+        return self.layers(x)  # (batch, seq_len, emb_dim)
 
 
 class TransformerDecoderBlock(nn.Module):

@@ -17,12 +17,16 @@ GPT_CONFIG = {
 class LayerNorm(nn.Module):
     def __init__(self, emb_dim):
         super().__init__()
-        # TODO: scale / shift parameters
+        self.eps = 1e-5
+        self.scale = nn.Parameter(torch.ones(emb_dim))  # gamma, (emb_dim,)
+        self.shift = nn.Parameter(torch.zeros(emb_dim))  # beta, (emb_dim,)
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        # TODO: normalize over the last dimension
-        return x  # (batch, seq_len, emb_dim)
+        mean = x.mean(dim=-1, keepdim=True)  # (batch, seq_len, 1)
+        var = x.var(dim=-1, keepdim=True, unbiased=False)  # (batch, seq_len, 1)
+        x_norm = (x - mean) / torch.sqrt(var + self.eps)  # (batch, seq_len, emb_dim)
+        return self.scale * x_norm + self.shift  # (batch, seq_len, emb_dim)
 
 
 class MultiHeadAttention(nn.Module):

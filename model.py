@@ -61,10 +61,6 @@ class TransformerDecoderBlock(nn.Module):
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
         # TODO: residual connections around attention and feed-forward
-        x = self.norm1(x)  # (batch, seq_len, emb_dim)
-        x = self.att(x)  # (batch, seq_len, emb_dim)
-        x = self.norm2(x)  # (batch, seq_len, emb_dim)
-        x = self.ff(x)  # (batch, seq_len, emb_dim)
         return x  # (batch, seq_len, emb_dim)
 
 

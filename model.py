@@ -32,14 +32,38 @@ class LayerNorm(nn.Module):
 class MultiHeadAttention(nn.Module):
     def __init__(self, cfg):
         super().__init__()
-        # TODO: q, k, v projections, causal mask, output projection
+        emb_dim = cfg["emb_dim"]
+        assert emb_dim % cfg["n_heads"] == 0, "emb_dim must be divisible by n_heads"
+        self.n_heads = cfg["n_heads"]
+        self.head_dim = emb_dim // cfg["n_heads"]
+
+        self.W_q = nn.Linear(emb_dim, emb_dim)
+        self.W_k = nn.Linear(emb_dim, emb_dim)
+        self.W_v = nn.Linear(emb_dim, emb_dim)
+        self.out_proj = nn.Linear(emb_dim, emb_dim)
+        self.drop = nn.Dropout(cfg["drop_rate"])
+
+        # upper-triangular mask: True where a token would attend to the future
+        T = cfg["context_length"]
+        self.register_buffer("mask", torch.triu(torch.ones(T, T, dtype=torch.bool), diagonal=1))
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        # TODO: split heads -> (batch, n_heads, seq_len, head_dim)
-        # TODO: scores -> (batch, n_heads, seq_len, seq_len), causal mask, softmax
-        # TODO: merge heads -> (batch, seq_len, emb_dim)
-        return x  # (batch, seq_len, emb_dim)
+        B, T, _ = x.shape
+
+        # project, then split heads -> (batch, n_heads, seq_len, head_dim)
+        q = self.W_q(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.W_k(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        v = self.W_v(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+
+        # scores -> (batch, n_heads, seq_len, seq_len)
+        scores = q @ k.transpose(2, 3) / self.head_dim**0.5
+        scores = scores.masked_fill(self.mask[:T, :T], float("-inf"))  # causal mask
+        weights = self.drop(torch.softmax(scores, dim=-1))
+
+        # weighted sum of values, then merge heads -> (batch, seq_len, emb_dim)
+        out = (weights @ v).transpose(1, 2).contiguous().view(B, T, -1)
+        return self.out_proj(out)  # (batch, seq_len, emb_dim)
 
 
 class FeedForward(nn.Module):

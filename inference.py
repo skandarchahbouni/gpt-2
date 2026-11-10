@@ -52,20 +52,26 @@ def main():
     parser.add_argument("--max_new_tokens", type=int, default=200)
     parser.add_argument("--strategy", choices=STRATEGIES, default="greedy")
     parser.add_argument("--temperature", type=float, default=1.0, help="used by the temperature strategy")
-    parser.add_argument("--checkpoint", default=None, help="path to a state_dict saved with torch.save")
+    parser.add_argument("--checkpoint", default=None, help="path to a checkpoint saved by pre_train.py")
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    tokenizer = CharTokenizer()
-    model = GPTModel(GPT_CONFIG).to(device)
     if args.checkpoint:
-        model.load_state_dict(torch.load(args.checkpoint, map_location=device))
+        # checkpoints from pre_train.py are dicts: weights under "model", plus the cfg and
+        # special tokens used in training, so the model/tokenizer match what was trained
+        ckpt = torch.load(args.checkpoint, map_location=device)
+        tokenizer = CharTokenizer(special_tokens=ckpt["special_tokens"])
+        model = GPTModel(ckpt["cfg"]).to(device)
+        model.load_state_dict(ckpt["model"])
     else:
         print("[warning] no checkpoint given: using random weights, output will be gibberish")
+        tokenizer = CharTokenizer()
+        model = GPTModel(GPT_CONFIG).to(device)
 
     ids = torch.tensor(tokenizer.encode(args.prompt), device=device)  # (seq_len,)
     ids = ids.unsqueeze(0)  # add batch dim: (1, seq_len)
-    out = generate(model, ids, args.max_new_tokens, args.strategy, args.temperature)  # (1, prompt_len + max_new_tokens)
+    context_length = model.pos_emb.num_embeddings  # the model's own context length
+    out = generate(model, ids, args.max_new_tokens, args.strategy, args.temperature, context_length)  # (1, prompt_len + max_new_tokens)
     out = out.squeeze(0)  # drop batch dim: (prompt_len + max_new_tokens,)
     sys.stdout.reconfigure(encoding="utf-8")  # the UNK char "�" can't be printed by the Windows console codec
     print(tokenizer.decode(out.tolist()))

@@ -3,7 +3,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from data_prep import get_dataloader
+from data_prep import IGNORE_INDEX, get_dataloader
 from model import GPT_CONFIG, GPTModel
 from tokenizer import CharTokenizer
 
@@ -18,8 +18,7 @@ cfg = {
 TRAIN_CFG = {
     "train_path": "data/train.txt",
     "val_path": "data/val.txt",
-    "special_tokens": "",  # extra single-char tokens, e.g. "@#"
-    "stride": 1,
+    "special_tokens": "",  # extra single-char tokens beyond the built-in PAD ("#"), e.g. "@"
     "batch_size": 16,
     "epochs": 5,
     "lr": 3e-4,
@@ -37,10 +36,11 @@ def run_epoch(model, loader, device, optimizer=None, log_every=0):
 
     total_loss, n_batches = 0.0, 0
     with torch.set_grad_enabled(training):
-        for step, (x, y) in enumerate(loader, 1):
-            x, y = x.to(device), y.to(device)  # (batch, seq_len)
-            logits = model(x)  # (batch, seq_len, vocab_size)
-            loss = F.cross_entropy(logits.flatten(0, 1), y.flatten())
+        for step, (x, y, pad_mask) in enumerate(loader, 1):
+            x, y, pad_mask = x.to(device), y.to(device), pad_mask.to(device)  # (batch, seq_len)
+            logits = model(x, pad_mask)  # (batch, seq_len, vocab_size)
+            # padded targets are IGNORE_INDEX: skipped by the loss (mean over real tokens only)
+            loss = F.cross_entropy(logits.flatten(0, 1), y.flatten(), ignore_index=IGNORE_INDEX)
 
             if training:
                 optimizer.zero_grad()
@@ -64,12 +64,11 @@ def main():
     loader_args = dict(
         tokenizer=tokenizer,
         seq_len=cfg["context_length"],
-        stride=TRAIN_CFG["stride"],
         batch_size=TRAIN_CFG["batch_size"],
     )
     train_loader = get_dataloader(TRAIN_CFG["train_path"], shuffle=True, **loader_args)
     val_loader = get_dataloader(TRAIN_CFG["val_path"], shuffle=False, **loader_args)
-    print(f"train windows: {len(train_loader.dataset)} | val windows: {len(val_loader.dataset)}")
+    print(f"train phrases: {len(train_loader.dataset)} | val phrases: {len(val_loader.dataset)}")
 
     model = GPTModel(cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=TRAIN_CFG["lr"], weight_decay=TRAIN_CFG["weight_decay"])

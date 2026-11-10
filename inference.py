@@ -34,6 +34,11 @@ def generate(model, ids, max_new_tokens, strategy="greedy", temperature=1.0, con
     for _ in range(max_new_tokens):
         # ids: (batch, seq_len), grows by 1 each step
         context = ids[:, -context_length:]  # (batch, min(seq_len, context_length))
+        # TODO: batch > 1 with prompts of different lengths needs padding, so we would have to
+        # pass a pad_mask here: model(context, pad_mask). Note that the logits[:, -1, :] below
+        # then reads a pad position for the shorter prompts, so it needs left-padding
+        # (plus position ids that skip the pads) or per-row last-real-token indexing.
+        # With batch = 1 there is no padding, so no mask is needed.
         logits = model(context)  # (batch, ctx_len, vocab_size)
         logits = logits[:, -1, :]  # last position only: (batch, vocab_size)
         if strategy == "greedy":

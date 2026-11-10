@@ -1,41 +1,73 @@
+import re
+
 import torch
 from torch.utils.data import Dataset, DataLoader
 
 from tokenizer import CharTokenizer
 
+IGNORE_INDEX = -100  # target value skipped by F.cross_entropy(ignore_index=...)
 
-class TextDataset(Dataset):
-    """Tokenizes a text and serves (x, y) pairs of length `seq_len`,
-    where y is x shifted one token to the right (next-token targets).
-    Consecutive windows start `stride` tokens apart (stride=seq_len -> no overlap)."""
+# A phrase = text up to and including a run of delimiters (",", ".", "\n"),
+# or the trailing text if the file doesn't end with a delimiter.
+PHRASE_RE = re.compile(r"[^,.\n]*[,.\n]+|[^,.\n]+$")
 
-    def __init__(self, text, tokenizer, seq_len, stride=1):
-        self.data = torch.tensor(tokenizer.encode(text), dtype=torch.long)
-        self.seq_len = seq_len
-        self.stride = stride
+
+def split_phrases(text):
+    """Split `text` into phrases; the delimiters stay at the end of each phrase."""
+    return PHRASE_RE.findall(text)
+
+
+class PhraseDataset(Dataset):
+    """One item per phrase: (x, y) where y is x shifted one token to the right.
+    Phrases longer than seq_len + 1 tokens are truncated (after tokenization);
+    phrases with fewer than 2 tokens have no (x, y) pair and are dropped.
+    Items have variable length: padding happens per batch in `make_collate_fn`."""
+
+    def __init__(self, text, tokenizer, seq_len):
+        self.items = []
+        for phrase in split_phrases(text):
+            ids = tokenizer.encode(phrase)[: seq_len + 1]
+            if len(ids) >= 2:
+                t = torch.tensor(ids, dtype=torch.long)
+                self.items.append((t[:-1], t[1:]))
 
     def __len__(self):
-        # Last valid start s satisfies s + seq_len + 1 <= len(data)
-        return (len(self.data) - self.seq_len - 1) // self.stride + 1
+        return len(self.items)
 
     def __getitem__(self, i):
-        start = i * self.stride
-        x = self.data[start : start + self.seq_len]
-        y = self.data[start + 1 : start + self.seq_len + 1]
-        return x, y
+        return self.items[i]
 
 
-def get_dataloader(path, tokenizer, seq_len=32, stride=1, batch_size=16, shuffle=True):
+def make_collate_fn(pad_id):
+    """Right-pad a batch to its longest sequence.
+    Returns x (B, T) padded with pad_id, y (B, T) padded with IGNORE_INDEX,
+    and pad_mask (B, T): True for real tokens, False for padding."""
+
+    def collate(batch):
+        xs, ys = zip(*batch)
+        T = max(len(x) for x in xs)
+        x = torch.full((len(xs), T), pad_id, dtype=torch.long)
+        y = torch.full((len(xs), T), IGNORE_INDEX, dtype=torch.long)
+        for i, (xi, yi) in enumerate(zip(xs, ys)):
+            x[i, : len(xi)] = xi
+            y[i, : len(yi)] = yi
+        return x, y, x != pad_id
+
+    return collate
+
+
+def get_dataloader(path, tokenizer, seq_len=32, batch_size=16, shuffle=True):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    dataset = TextDataset(text, tokenizer, seq_len, stride)
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
+    dataset = PhraseDataset(text, tokenizer, seq_len)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, collate_fn=make_collate_fn(tokenizer.pad_id))
 
 
 if __name__ == "__main__":
     tok = CharTokenizer()
-    loader = get_dataloader("data/data.txt", tok, seq_len=8, batch_size=4)
-    X, Y = next(iter(loader))
-    print(X.shape, Y.shape)  # (4, 8) (4, 8)
+    loader = get_dataloader("data/train.txt", tok, seq_len=32, batch_size=4)
+    X, Y, M = next(iter(loader))
+    print(X.shape, Y.shape, M.shape)
     print(repr(tok.decode(X[0].tolist())))
-    print(repr(tok.decode(Y[0].tolist())))
+    print(Y[0].tolist())
+    print(M[0].tolist())

@@ -4,7 +4,7 @@ import torch.nn as nn
 from tokenizer import CharTokenizer
 
 GPT_CONFIG = {
-    "vocab_size": CharTokenizer().vocab_size,  # 57
+    "vocab_size": CharTokenizer().vocab_size,  # 58 (incl. PAD)
     "context_length": 32,  # max sequence length
     "emb_dim": 64,  # embedding dimension
     "n_heads": 4,  # attention heads
@@ -47,8 +47,8 @@ class MultiHeadAttention(nn.Module):
         T = cfg["context_length"]
         self.register_buffer("mask", torch.triu(torch.ones(T, T, dtype=torch.bool), diagonal=1))
 
-    def forward(self, x):
-        # x: (batch, seq_len, emb_dim)
+    def forward(self, x, pad_mask=None):
+        # x: (batch, seq_len, emb_dim); pad_mask: (batch, seq_len), True = real token
         B, T, _ = x.shape
 
         # project, then split heads -> (batch, n_heads, seq_len, head_dim)
@@ -59,6 +59,10 @@ class MultiHeadAttention(nn.Module):
         # scores -> (batch, n_heads, seq_len, seq_len)
         scores = q @ k.transpose(2, 3) / self.head_dim**0.5
         scores = scores.masked_fill(self.mask[:T, :T], float("-inf"))  # causal mask
+        if pad_mask is not None:
+            # no query attends to padded keys. A row is never fully masked: with right
+            # padding, position 0 is real, so every query still sees at least that key.
+            scores = scores.masked_fill(~pad_mask[:, None, None, :], float("-inf"))
         weights = self.drop(torch.softmax(scores, dim=-1))
 
         # weighted sum of values, then merge heads -> (batch, seq_len, emb_dim)
@@ -90,9 +94,9 @@ class TransformerDecoderBlock(nn.Module):
         self.ff = FeedForward(cfg)
         self.drop = nn.Dropout(cfg["drop_rate"])
 
-    def forward(self, x):
+    def forward(self, x, pad_mask=None):
         # x: (batch, seq_len, emb_dim)
-        x = x + self.drop(self.att(self.norm1(x)))  # (batch, seq_len, emb_dim)
+        x = x + self.drop(self.att(self.norm1(x), pad_mask))  # (batch, seq_len, emb_dim)
         x = x + self.drop(self.ff(self.norm2(x)))  # (batch, seq_len, emb_dim)
         return x  # (batch, seq_len, emb_dim)
 
@@ -103,18 +107,18 @@ class GPTModel(nn.Module):
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
         self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
         self.drop = nn.Dropout(cfg["drop_rate"])
-        self.blocks = nn.Sequential(*[TransformerDecoderBlock(cfg) for _ in range(cfg["n_layers"])])
+        self.blocks = nn.ModuleList([TransformerDecoderBlock(cfg) for _ in range(cfg["n_layers"])])
         self.final_norm = LayerNorm(cfg["emb_dim"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
 
-    def forward(self, ids):
-        # ids: (batch, seq_len)
+    def forward(self, ids, pad_mask=None):
+        # ids: (batch, seq_len); pad_mask: (batch, seq_len), True = real token (None = no padding)
         batch, seq_len = ids.shape
         tok = self.tok_emb(ids)  # (batch, seq_len, emb_dim)
         pos = self.pos_emb(torch.arange(seq_len).to(ids.device))  # (seq_len, emb_dim)
-        pos = self.pos_emb(torch.arange(seq_len).to(ids.device))  # (seq_len, emb_dim)
         x = self.drop(tok + pos)  # (batch, seq_len, emb_dim)
-        x = self.blocks(x)  # (batch, seq_len, emb_dim)
+        for block in self.blocks:
+            x = block(x, pad_mask)  # (batch, seq_len, emb_dim)
         x = self.final_norm(x)  # (batch, seq_len, emb_dim)
         logits = self.out_head(x)  # (batch, seq_len, vocab_size)
         return logits

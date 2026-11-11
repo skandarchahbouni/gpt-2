@@ -1,9 +1,12 @@
 import re
+from pathlib import Path
 
 import torch
 from torch.utils.data import Dataset, DataLoader
 
 from tokenizer import CharTokenizer
+
+ROOT = Path(__file__).resolve().parent.parent  # repo root
 
 IGNORE_INDEX = -100  # target value skipped by F.cross_entropy(ignore_index=...)
 
@@ -65,7 +68,7 @@ def get_dataloader(path, tokenizer, seq_len=32, batch_size=16, shuffle=True):
 
 if __name__ == "__main__":
     tok = CharTokenizer()
-    loader = get_dataloader("data/train.txt", tok, seq_len=32, batch_size=4)
+    loader = get_dataloader(ROOT / "data" / "train.txt", tok, seq_len=32, batch_size=4)
     X, Y, M = next(iter(loader))
     print(X.shape, Y.shape, M.shape)
     print(repr(tok.decode(X[0].tolist())))

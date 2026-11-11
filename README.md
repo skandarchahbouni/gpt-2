@@ -4,6 +4,8 @@
 
 The model is now a bidirectional encoder trained with masked language modelling, instead of a causal next-token predictor.
 
+These changes can be clearly visualized in the branch `appendix/07-Roberta`, commit "Refactor codebase to implement RoBERTa model architecture."
+
 **Special tokens** (all single characters, none appear in the data): PAD `#`, BOS `<`, EOS `>`, MASK `?`. The vocab goes from 58 to 61.
 
 | File | Change |

@@ -3,8 +3,8 @@ import torch.nn as nn
 
 from tokenizer import CharTokenizer
 
-GPT_CONFIG = {
-    "vocab_size": CharTokenizer().vocab_size,  # 58 (incl. PAD)
+ROBERTA_CONFIG = {
+    "vocab_size": CharTokenizer().vocab_size,  # 61 (incl. PAD, BOS, EOS, MASK)
     "context_length": 32,  # max sequence length
     "emb_dim": 64,  # embedding dimension
     "n_heads": 4,  # attention heads
@@ -43,10 +43,6 @@ class MultiHeadAttention(nn.Module):
         self.out_proj = nn.Linear(emb_dim, emb_dim)
         self.drop = nn.Dropout(cfg["drop_rate"])
 
-        # upper-triangular mask: True where a token would attend to the future
-        T = cfg["context_length"]
-        self.register_buffer("mask", torch.triu(torch.ones(T, T, dtype=torch.bool), diagonal=1))
-
     def forward(self, x, pad_mask=None):
         # x: (batch, seq_len, emb_dim); pad_mask: (batch, seq_len), True = real token
         B, T, _ = x.shape
@@ -58,10 +54,10 @@ class MultiHeadAttention(nn.Module):
 
         # scores -> (batch, n_heads, seq_len, seq_len)
         scores = q @ k.transpose(2, 3) / self.head_dim**0.5
-        scores = scores.masked_fill(self.mask[:T, :T], float("-inf"))  # causal mask
+        # bidirectional attention (no causal mask): every token sees the whole sequence
         if pad_mask is not None:
-            # no query attends to padded keys. A row is never fully masked: with right
-            # padding, position 0 is real, so every query still sees at least that key.
+            # no query attends to padded keys. A row is never fully masked: position 0
+            # (BOS) is always real, so every query still sees at least that key.
             scores = scores.masked_fill(~pad_mask[:, None, None, :], float("-inf"))
         weights = self.drop(torch.softmax(scores, dim=-1))
 
@@ -85,7 +81,7 @@ class FeedForward(nn.Module):
         return self.layers(x)  # (batch, seq_len, emb_dim)
 
 
-class TransformerDecoderBlock(nn.Module):
+class TransformerEncoderBlock(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.norm1 = LayerNorm(cfg["emb_dim"])
@@ -101,13 +97,13 @@ class TransformerDecoderBlock(nn.Module):
         return x  # (batch, seq_len, emb_dim)
 
 
-class GPTModel(nn.Module):
+class RobertaModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
         self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
         self.drop = nn.Dropout(cfg["drop_rate"])
-        self.blocks = nn.ModuleList([TransformerDecoderBlock(cfg) for _ in range(cfg["n_layers"])])
+        self.blocks = nn.ModuleList([TransformerEncoderBlock(cfg) for _ in range(cfg["n_layers"])])
         self.final_norm = LayerNorm(cfg["emb_dim"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
 
@@ -126,10 +122,7 @@ class GPTModel(nn.Module):
 
 if __name__ == "__main__":
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = GPTModel(GPT_CONFIG).to(device)
-    ids = torch.randint(0, GPT_CONFIG["vocab_size"], (2, 8)).to(device)  # (batch=2, seq_len=8)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = GPTModel(GPT_CONFIG).to(device)
-    ids = torch.randint(0, GPT_CONFIG["vocab_size"], (2, 8)).to(device)  # (batch=2, seq_len=8)
+    model = RobertaModel(ROBERTA_CONFIG).to(device)
+    ids = torch.randint(0, ROBERTA_CONFIG["vocab_size"], (2, 8)).to(device)  # (batch=2, seq_len=8)
     logits = model(ids)
-    print(ids.shape, "->", logits.shape)  # (2, 8) -> (2, 8, 57)
+    print(ids.shape, "->", logits.shape)  # (2, 8) -> (2, 8, 61)

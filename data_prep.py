@@ -5,7 +5,7 @@ from torch.utils.data import Dataset, DataLoader
 
 from tokenizer import CharTokenizer
 
-IGNORE_INDEX = -100  # target value skipped by F.cross_entropy(ignore_index=...)
+IGNORE_INDEX = -100  # label value skipped by F.cross_entropy(ignore_index=...)
 
 # A phrase = text up to and including a run of delimiters (",", ".", "\n"),
 # or the trailing text if the file doesn't end with a delimiter.
@@ -18,18 +18,16 @@ def split_phrases(text):
 
 
 class PhraseDataset(Dataset):
-    """One item per phrase: (x, y) where y is x shifted one token to the right.
-    Phrases longer than seq_len + 1 tokens are truncated (after tokenization);
-    phrases with fewer than 2 tokens have no (x, y) pair and are dropped.
-    Items have variable length: padding happens per batch in `make_collate_fn`."""
+    """One item per phrase: the token ids wrapped as [BOS] ... [EOS].
+    Phrases longer than seq_len - 2 tokens are truncated (so BOS/EOS always fit).
+    Items have variable length: padding and masking happen per batch in `MLMCollator`."""
 
     def __init__(self, text, tokenizer, seq_len):
         self.items = []
         for phrase in split_phrases(text):
-            ids = tokenizer.encode(phrase)[: seq_len + 1]
-            if len(ids) >= 2:
-                t = torch.tensor(ids, dtype=torch.long)
-                self.items.append((t[:-1], t[1:]))
+            ids = tokenizer.encode(phrase)[: seq_len - 2]
+            if ids:
+                self.items.append(torch.tensor([tokenizer.bos_id] + ids + [tokenizer.eos_id], dtype=torch.long))
 
     def __len__(self):
         return len(self.items)
@@ -38,29 +36,59 @@ class PhraseDataset(Dataset):
         return self.items[i]
 
 
-def make_collate_fn(pad_id):
-    """Right-pad a batch to its longest sequence.
-    Returns x (B, T) padded with pad_id, y (B, T) padded with IGNORE_INDEX,
-    and pad_mask (B, T): True for real tokens, False for padding."""
+class MLMCollator:
+    """Right-pads a batch and applies RoBERTa-style dynamic masking (new masks every time
+    a batch is built). Of the ~mlm_prob of real, non-BOS/EOS positions that are selected:
+    80% -> MASK, 10% -> random token, 10% -> unchanged.
+    Returns x (B, T) masked inputs, labels (B, T) original ids at selected positions and
+    IGNORE_INDEX elsewhere, and pad_mask (B, T): True for real tokens, False for padding."""
 
-    def collate(batch):
-        xs, ys = zip(*batch)
-        T = max(len(x) for x in xs)
-        x = torch.full((len(xs), T), pad_id, dtype=torch.long)
-        y = torch.full((len(xs), T), IGNORE_INDEX, dtype=torch.long)
-        for i, (xi, yi) in enumerate(zip(xs, ys)):
-            x[i, : len(xi)] = xi
-            y[i, : len(yi)] = yi
-        return x, y, x != pad_id
+    def __init__(self, tokenizer, mlm_prob=0.15, seed=None):
+        self.tok = tokenizer
+        self.mlm_prob = mlm_prob
+        self.seed = seed
+        self.reset()
 
-    return collate
+    def reset(self):
+        """Restart the RNG (call before each validation pass for identical masks)."""
+        self.gen = torch.Generator()
+        if self.seed is None:
+            self.gen.seed()
+        else:
+            self.gen.manual_seed(self.seed)
+
+    def __call__(self, batch):
+        tok = self.tok
+        T = max(len(x) for x in batch)
+        ids = torch.tensor([x.tolist() + [tok.pad_id] * (T - len(x)) for x in batch])  # (B, T)
+        pad_mask = ids != tok.pad_id
+
+        eligible = pad_mask & (ids != tok.bos_id) & (ids != tok.eos_id)
+        rand = torch.rand(ids.shape, generator=self.gen)
+        selected = (rand < self.mlm_prob) & eligible
+        # WARNING: short phrases can end up with no selected token (e.g. 38% of 6-token
+        # phrases at mlm_prob=0.15). Such rows add nothing to the loss, and if a whole batch
+        # has no selected token, cross_entropy averages over 0 targets and returns NaN.
+        # Unlikely with batch_size > 1 and enough phrases, but keep it in mind for tiny batches.
+
+        labels = ids.clone()
+        labels[~selected] = IGNORE_INDEX
+
+        x = ids.clone()
+        action = torch.rand(ids.shape, generator=self.gen)
+        x[selected & (action < 0.8)] = tok.mask_id
+        rnd = selected & (action >= 0.8) & (action < 0.9)
+        # random replacement from the regular (non-special) vocab: ids [0, pad_id)
+        x[rnd] = torch.randint(0, tok.pad_id, (int(rnd.sum()),), generator=self.gen)
+        return x, labels, pad_mask  # the last 10% of selected positions stay unchanged
 
 
-def get_dataloader(path, tokenizer, seq_len=32, batch_size=16, shuffle=True):
+def get_dataloader(path, tokenizer, seq_len=32, batch_size=16, shuffle=True, mlm_prob=0.15, seed=None):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     dataset = PhraseDataset(text, tokenizer, seq_len)
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, collate_fn=make_collate_fn(tokenizer.pad_id))
+    collator = MLMCollator(tokenizer, mlm_prob, seed)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, collate_fn=collator)
 
 
 if __name__ == "__main__":

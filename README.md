@@ -1,26 +1,70 @@
 ![Model architecture](diagrams/model-architecture.png)
 
-## Training logs
+## Post-training: SFT (Supervised Fine-Tuning)
+
+After pre-training, the base model can only continue text. SFT turns it into a small **chat model**
+by training it on `(user, assistant)` pairs. The code in [sft_model/](sft_model/) mirrors
+[base_model/](base_model/) and only imports from it. The base model itself is not changed.
+
+| file | role |
+|---|---|
+| [sft_model/data_prep.py](sft_model/data_prep.py) | chat template, dataset with masked labels |
+| [sft_model/model.py](sft_model/model.py) | loads the pre-trained model, adds the chat tokens, resizes the vocab |
+| [sft_model/sft_train.py](sft_model/sft_train.py) | fine-tuning loop |
+| [sft_model/inference.py](sft_model/inference.py) | chat with the fine-tuned model |
+
+### 1. Chat data and template
+[data/sft.json](data/sft.json) holds short pairs like `{"user": "hi", "assistant": "hello, how are you."}`.
+Each pair is turned into one sequence using 4 new special tokens:
 
 ```
-device: cpu
-train windows: 4414 | val windows: 469
-  step 100/276 | loss 2.8502
-  step 200/276 | loss 2.6332
-epoch 1/5 | train loss 2.8779 | val loss 2.4771
-  step 100/276 | loss 2.5701
-  step 200/276 | loss 2.4060
-epoch 2/5 | train loss 2.4506 | val loss 2.3800
-  saved to checkpoints\epoch_002.pt
-  step 100/276 | loss 2.3786
-  step 200/276 | loss 2.1475
-epoch 3/5 | train loss 2.3339 | val loss 2.2889
-  step 100/276 | loss 2.2834
-  step 200/276 | loss 2.2005
-epoch 4/5 | train loss 2.2421 | val loss 2.2079
-  saved to checkpoints\epoch_004.pt
-  step 100/276 | loss 2.1014
-  step 200/276 | loss 2.0437
-epoch 5/5 | train loss 2.1609 | val loss 2.1508
-  saved to checkpoints\epoch_005.pt
+<hi>{hello, how are you.}
 ```
+
+| token | meaning |
+|---|---|
+| `<` / `>` | start / end of the user message |
+| `{` / `}` | start / end of the assistant response |
+
+The model's context length is 32, so a formatted pair must be at most 33 characters long.
+
+### 2. Adding special tokens without breaking the old ones
+The new tokens are appended **at the end** of the vocabulary (`58 -> 62`), so every old token keeps
+its id and its learned embedding.
+
+### 3. Resizing the embedding and the output head
+Only two layers depend on the vocabulary size: the token embedding `(vocab, emb_dim)` and the
+output head `Linear(emb_dim -> vocab)`. `resize_vocab` creates bigger layers, **copies the old rows**,
+and starts the 4 new rows at the mean of the old ones. Everything else (attention, feed-forward, ...)
+is loaded unchanged.
+
+### 4. Masking the user message in the labels
+The model should learn to **answer**, not to imitate the questions. The targets that belong to the
+user part are therefore set to `-100`, which `F.cross_entropy(ignore_index=-100)` skips:
+
+```
+x: <hi>{hello, how are you.
+y: ____hello, how are you.}      (_ = -100, not learned)
+```
+
+The loss covers only the assistant answer and the closing `}`, so the model also learns **when to stop**.
+
+### 5. Training and inference
+SFT starts from a pre-trained checkpoint (`checkpoints/epoch_005.pt`). At inference time the prompt is
+`<message>{`, and the model generates until it outputs `}`:
+
+```
+python sft_model/sft_train.py
+python sft_model/inference.py                        # interactive chat
+python sft_model/inference.py --prompt "how are you"
+```
+
+```
+you: hi             bot: hello, how are you.
+you: thank you      bot: you are welcome.
+you: what is grass  bot: grass is green.
+```
+
+With only 50 training pairs the model **memorizes** them: training loss goes down while validation
+loss goes up. It answers the questions it has seen well, but new questions poorly. A bigger and more
+varied dataset is needed to generalize.

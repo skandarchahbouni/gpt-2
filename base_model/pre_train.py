@@ -15,9 +15,11 @@ cfg = {
     # "n_layers": 4,
 }
 
+ROOT = Path(__file__).resolve().parent.parent  # repo root (data/ and checkpoints/ live here)
+
 TRAIN_CFG = {
-    "train_path": "data/train.txt",
-    "val_path": "data/val.txt",
+    "train_path": str(ROOT / "data" / "train.txt"),
+    "val_path": str(ROOT / "data" / "val.txt"),
     "special_tokens": "",  # extra single-char tokens beyond the built-in PAD ("#"), e.g. "@"
     "batch_size": 16,
     "epochs": 5,
@@ -25,7 +27,7 @@ TRAIN_CFG = {
     "weight_decay": 0.01,
     "log_every": 100,  # steps
     "save_every": 2,  # epochs
-    "checkpoint_dir": "checkpoints",  # already in .gitignore
+    "checkpoint_dir": str(ROOT / "checkpoints"),  # already in .gitignore
 }
 
 

@@ -1,70 +1,46 @@
 ![Model architecture](diagrams/model-architecture.png)
 
-## Post-training: SFT (Supervised Fine-Tuning)
+# GPT-2 from Scratch (Educational)
 
-After pre-training, the base model can only continue text. SFT turns it into a small **chat model**
-by training it on `(user, assistant)` pairs. The code in [sft_model/](sft_model/) mirrors
-[base_model/](base_model/) and only imports from it. The base model itself is not changed.
+This repository builds a GPT-2 style language model step by step, with the goal of **explaining the concepts and the architecture**, not of producing a production-grade model. The code is deliberately simple and readable.
 
-| file | role |
+Each step of the journey lives in its own branch, so you can check out a branch (or diff two consecutive branches) to see exactly what was added at that stage.
+
+## Branches
+
+| Branch | What it covers |
 |---|---|
-| [sft_model/data_prep.py](sft_model/data_prep.py) | chat template, dataset with masked labels |
-| [sft_model/model.py](sft_model/model.py) | loads the pre-trained model, adds the chat tokens, resizes the vocab |
-| [sft_model/sft_train.py](sft_model/sft_train.py) | fine-tuning loop |
-| [sft_model/inference.py](sft_model/inference.py) | chat with the fine-tuned model |
+| `01-Tokenizer` | A **character-level tokenizer**. This is a deliberate simplification to keep things easy to follow. In real LLMs, tokens are *subwords* (chunks of characters, e.g. BPE), not single characters. |
+| `02-Preparing-Data` | Preparing the training data: a simple data-loading strategy (fixed-length sequences built from the text), chosen on purpose to keep the pipeline easy to understand. |
+| `03-LLM-Skeleton` | The overall skeleton of the model: the main components and how they fit together, before implementing their internals. |
+| `04-LLM-Implementation` | The full implementation of the architecture (embeddings, attention, transformer blocks, output head). |
+| `05-Pre-Training` | The pre-training loop: next-token prediction on the training data, with validation. |
+| `06-Inference` | Text generation from the pre-trained model. |
+| `07-Changing-Data-Loading-Strategy` | Switch to a **more realistic data-loading strategy**. Sequences are no longer guaranteed to have the same length, so a **collate function** is needed to pad batches. |
+| `08-Post-Training-SFT` | **Supervised fine-tuning (SFT)** on top of the pre-trained model: chat-style model and dataset. |
+| `main` | Same as `08-Post-Training-SFT` (the latest, complete state). |
 
-### 1. Chat data and template
-[data/sft.json](data/sft.json) holds short pairs like `{"user": "hi", "assistant": "hello, how are you."}`.
-Each pair is turned into one sequence using 4 new special tokens:
+### Appendices
 
-```
-<hi>{hello, how are you.}
-```
-
-| token | meaning |
+| Branch | What it covers |
 |---|---|
-| `<` / `>` | start / end of the user message |
-| `{` / `}` | start / end of the assistant response |
+| `appendix/07-Fine-Tunning-For-Classification` | Fine-tuning the model for a **classification** task (instead of text generation). |
+| `appendix/07-Roberta` | An adaptation towards **RoBERTa**, highlighting what changes compared to this GPT-2 architecture. The branch's own README points to the commit(s) to look at: the diff makes the differences easy to visualize. |
 
-The model's context length is 32, so a formatted pair must be at most 33 characters long.
+## Repository layout (on `main`)
 
-### 2. Adding special tokens without breaking the old ones
-The new tokens are appended **at the end** of the vocabulary (`58 -> 62`), so every old token keeps
-its id and its learned embedding.
+- `base_model/`: tokenizer, data preparation, model, pre-training and inference.
+- `sft_model/`: data preparation, model, SFT training and inference for the chat/SFT stage.
+- `data/`: training/validation text (`train.txt`, `val.txt`) and the SFT dataset (`sft.json`).
+- `notebooks/`: notebooks that explain the code and some of the **tensor operations** used throughout the codebase (shapes, reshaping, attention maths, etc.).
+- `diagrams/`: architecture diagram.
 
-### 3. Resizing the embedding and the output head
-Only two layers depend on the vocabulary size: the token embedding `(vocab, emb_dim)` and the
-output head `Linear(emb_dim -> vocab)`. `resize_vocab` creates bigger layers, **copies the old rows**,
-and starts the 4 new rows at the mean of the old ones. Everything else (attention, feed-forward, ...)
-is loaded unchanged.
+## Suggested way to read it
 
-### 4. Masking the user message in the labels
-The model should learn to **answer**, not to imitate the questions. The targets that belong to the
-user part are therefore set to `-100`, which `F.cross_entropy(ignore_index=-100)` skips:
+1. Go through the branches in order (`01` → `08`), looking at the diff between each one and the previous one.
+2. Use the notebooks to get intuition about the tensor operations.
+3. Check the appendix branches to see how the same building blocks are reused or changed for classification and for RoBERTa.
 
-```
-x: <hi>{hello, how are you.
-y: ____hello, how are you.}      (_ = -100, not learned)
-```
+## Disclaimer
 
-The loss covers only the assistant answer and the closing `}`, so the model also learns **when to stop**.
-
-### 5. Training and inference
-SFT starts from a pre-trained checkpoint (`checkpoints/epoch_005.pt`). At inference time the prompt is
-`<message>{`, and the model generates until it outputs `}`:
-
-```
-python sft_model/sft_train.py
-python sft_model/inference.py                        # interactive chat
-python sft_model/inference.py --prompt "how are you"
-```
-
-```
-you: hi             bot: hello, how are you.
-you: thank you      bot: you are welcome.
-you: what is grass  bot: grass is green.
-```
-
-With only 50 training pairs the model **memorizes** them: training loss goes down while validation
-loss goes up. It answers the questions it has seen well, but new questions poorly. A bigger and more
-varied dataset is needed to generalize.
+This code is for **educational purposes only**. It favors clarity over performance and realism (e.g. the character-level tokenizer and the small-scale training setup).
